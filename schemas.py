@@ -1,6 +1,4 @@
-from typing import Optional
-
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class EULabel(BaseModel):
@@ -13,9 +11,9 @@ class EULabel(BaseModel):
         rolling_resistance (Optional[str]): Rolling resistance class or value (e.g. 'A'..'G' or a numeric code). None if not provided.
     """
 
-    wet_grip: Optional[str] = None
-    noise_db: Optional[int] = None
-    rolling_resistance: Optional[str] = None
+    wet_grip: str | None = None
+    noise_db: int | None = None
+    rolling_resistance: str | None = None
 
 
 class Tyre(BaseModel):
@@ -50,26 +48,26 @@ class Tyre(BaseModel):
         - eu_label is expected to be an instance of EULabel representing official EU tyre ratings.
     """
 
-    tyre_id: Optional[str] = None
-    name: Optional[str] = None
-    brand: Optional[str] = None
-    model: Optional[str] = None
-    size: Optional[str] = None
-    load_index: Optional[int] = None
-    speed_rating: Optional[str] = None
-    season: Optional[str] = None
-    season_title: Optional[str] = None
-    eu_label: EULabel
-    features: Optional[list] = None
-    description: Optional[str] = None
-    price: Optional[float] = None
-    currency: Optional[str] = None
+    tyre_id: str | None = None
+    name: str | None = None
+    brand: str | None = None
+    model: str | None = None
+    size: str | None = None
+    load_index: int | None = None
+    speed_rating: str | None = None
+    season: str | None = None
+    season_title: str | None = None
+    eu_label: EULabel | None = None
+    features: list | None = None
+    description: str | None = None
+    price: float | None = None
+    currency: str | None = None
     availability: bool = False
-    in_stock: Optional[int] = None
-    delivery_time_hrs: Optional[int] = None
-    buy_link: Optional[str] = None
-    image_url: Optional[str] = None
-    is_premium: Optional[bool] = False
+    in_stock: int | None = None
+    delivery_time_hrs: int | None = None
+    buy_link: str | None = None
+    image_url: str | None = None
+    is_premium: bool | None = False
 
     def __init__(self, **data):
         """
@@ -84,7 +82,7 @@ class Tyre(BaseModel):
         -------
         None
         """
-        image_url = data.pop("image", None)
+        image_url = data.pop("image", data.get("image_url"))
         super().__init__(**{**data, "image_url": image_url})
 
 
@@ -106,17 +104,17 @@ class Tyres(BaseModel):
     """
 
     tyres: list[Tyre] = []
-    current_page: Optional[int] = None
-    total_pages: Optional[int] = None
-    total_results: Optional[int] = None
-    has_next_page: Optional[bool] = None
-    has_previous_page: Optional[bool] = None
+    current_page: int | None = None
+    total_pages: int | None = None
+    total_results: int | None = None
+    has_next_page: bool | None = None
+    has_previous_page: bool | None = None
 
     def __init__(
         self,
         tyres: list[Tyre] = [],
-        current_page: Optional[int] = None,
-        total_pages: Optional[int] = None,
+        current_page: int | None = None,
+        total_pages: int | None = None,
     ):
         """
         Initialize the pagination schema for a collection of Tyre objects.
@@ -180,7 +178,7 @@ class Tyres(BaseModel):
         """
         return len(tyres)
 
-    def get_has_next_page(self, current_page, total_pages) -> Optional[bool]:
+    def get_has_next_page(self, current_page, total_pages) -> bool | None:
         """
         Determine whether there is a next page.
 
@@ -204,7 +202,7 @@ class Tyres(BaseModel):
             return current_page < total_pages
         return None
 
-    def get_has_previous_page(self, current_page) -> Optional[bool]:
+    def get_has_previous_page(self, current_page) -> bool | None:
         """
         Return whether a previous page exists.
 
@@ -242,7 +240,7 @@ class VehicleOEMTyres(BaseModel):
 
     status: str
     options: list[str] = []
-    message: Optional[str] = None
+    message: str | None = None
 
 
 class VehicleOEMTyresResponse(BaseModel):
@@ -261,12 +259,75 @@ class VehicleOEMTyresResponse(BaseModel):
     speed_rating (Optional[str]): The estimated speed rating for the tyres (e.g. "Y"). None if not available.
     """
 
-    predicted_oem_front_tyre_size: Optional[str] = None
+    predicted_oem_front_tyre_size: str | None = None
     oem_front_tyre_sizes: list[str] = []
-    predicted_oem_rear_tyre_size: Optional[str] = None
+    predicted_oem_rear_tyre_size: str | None = None
     oem_rear_tyre_sizes: list[str] = []
-    confidence: Optional[float] = None
-    wheel_diameter_inches: Optional[int] = None
-    rim_type_estimate: Optional[str] = None
-    load_index: Optional[int] = None
-    speed_rating: Optional[str] = None
+    confidence: float | None = None
+    wheel_diameter_inches: int | None = None
+    rim_type_estimate: str | None = None
+    load_index: int | None = None
+    speed_rating: str | None = None
+
+
+class TyreCombinationResult(BaseModel):
+    """Represent a compatible front and rear tyre combination.
+
+    Attributes:
+        brand (Optional[str]): Shared brand when both axles use the same brand.
+        front_brand (str): Brand selected for the front axle.
+        rear_brand (str): Brand selected for the rear axle.
+        model (Optional[str]): Legacy shared model field.
+        front_model (Optional[str]): Front-axle tyre model.
+        rear_model (Optional[str]): Rear-axle tyre model.
+        is_premium (bool): Whether all selected tyre options are premium.
+        front_tyres (List[Tyre]): Available tyre options for the front axle.
+        rear_tyres (List[Tyre]): Available tyre options for the rear axle.
+
+    Functions:
+        None.
+    """
+
+    brand: str | None = Field(
+        default=None,
+        description="Shared brand when both axles use the same brand; otherwise None.",
+    )
+    front_brand: str = Field(description="Brand selected for the front axle.")
+    rear_brand: str = Field(description="Brand selected for the rear axle.")
+    model: str | None = Field(
+        default=None,
+        description="Legacy shared model field; use front_model and rear_model.",
+    )
+    front_model: str | None = Field(
+        default=None,
+        description="Tyre model fitted to the front axle.",
+    )
+    rear_model: str | None = Field(
+        default=None,
+        description="Tyre model fitted to the rear axle.",
+    )
+    is_premium: bool = Field(
+        description="Indicates whether all selected tyre options are premium."
+    )
+    front_tyres: list[Tyre] = Field(
+        default_factory=list,
+        description="Available tyre options for the front axle.",
+    )
+    rear_tyres: list[Tyre] = Field(
+        default_factory=list,
+        description="Available tyre options for the rear axle.",
+    )
+
+
+class TyreCombinationsResponse(BaseModel):
+    """Represent the response containing compatible front and rear tyre combinations.
+
+    Attributes:
+        status (str): Response status, either success or error.
+        message (str): Human-readable response message.
+        data (List[TyreCombinationResult]): Compatible tyre combinations.
+    """
+
+    status: str
+    message: str
+    data: list[TyreCombinationResult] = Field(default_factory=list)

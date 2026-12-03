@@ -1,11 +1,17 @@
-from typing import Optional, List, Literal
+import re
+from typing import Literal
 
 import requests
 
 from mcp.server.fastmcp import FastMCP, Context
 from mcp.server.transport_security import TransportSecuritySettings
 
-from schemas import Tyres, Tyre
+from schemas import (
+    Tyre,
+    TyreCombinationResult,
+    TyreCombinationsResponse,
+    Tyres,
+)
 from utils import resolve_store, get_url, get_basic_auth, get_headers
 from loggings import logger
 
@@ -41,30 +47,35 @@ mcp = FastMCP(
 
 @mcp.tool()
 def list_tyres(
-    tyre_id: Optional[str] = None,
-    brand: Optional[str] = None,
-    tyre_size: Optional[str] = None,
-    load_index: Optional[int] = None,
-    speed_rating: Optional[str] = None,
-    season: Optional[List[Literal["summer", "lamel", "all_season", "studded"]]] = None,
-    wet_grip: Optional[str] = None,
-    noise_db: Optional[int] = None,
-    rolling_resistance: Optional[str] = None,
-    price_from: Optional[float] = None,
-    price_to: Optional[float] = None,
-    is_premium: Optional[bool] = None,
-    vehicle_type: Optional[
-        List[Literal["car", "suv", "van", "moto", "truck", "otr"]]
-    ] = None,
+    tyre_id: str | None = None,
+    brand: str | None = None,
+    tyre_size: str | None = None,
+    load_index: int | None = None,
+    speed_rating: str | None = None,
+    season: list[Literal["summer", "lamel", "all_season", "studded"]] | None = None,
+    wet_grip: str | None = None,
+    noise_db: int | None = None,
+    rolling_resistance: str | None = None,
+    price_from: float | None = None,
+    price_to: float | None = None,
+    is_premium: bool | None = None,
+    vehicle_type: list[Literal["car", "suv", "van", "moto", "truck", "otr"]]
+    | None = None,
     limit: int = 5,
-    ctx: Optional[Context] = None,
+    ctx: Context | None = None,
 ) -> Tyres:
     """
-    List all available tyres in the database.
-    Supports filtering by various attributes.
+    List individual tyres matching the requested filters.
+
+    Use this tool when the customer is looking for tyres with a single tyre
+    size, or when searching/filtering individual tyres by attributes such as
+    brand, season, price, load index, or speed rating.
+
+    Do not use this tool to retrieve axle-specific tyre combinations where
+    front and rear tyre sizes differ. Use list_tyre_combinations for that.
 
     The store is NOT a parameter: its catalogue URL and login are resolved from
-    the request headers (see `utils.resolve_store`), so they never appear in
+    the request headers (see utils.resolve_store), so they never appear in
     this tool's schema and the model cannot choose or influence which store's
     catalogue is queried.
 
@@ -74,14 +85,14 @@ def list_tyres(
         tyre_size (Optional[str]): Filter by tyre size.
         load_index (Optional[int]): Filter by load index.
         speed_rating (Optional[str]): Filter by speed rating.
-        season (Optional[List[Literal['summer', 'lamel', 'all_season','studded']]]): Filter by season.
+        season (Optional[List[Literal['summer', 'lamel', 'all_season', 'studded']]]): Filter by season.
         wet_grip (Optional[str]): Filter by wet grip class.
         noise_db (Optional[int]): Filter by noise level in dB.
         rolling_resistance (Optional[str]): Filter by rolling resistance class.
         price_from (Optional[float]): Filter by minimum price.
         price_to (Optional[float]): Filter by maximum price.
         is_premium (Optional[bool]): Filter by premium status.
-        vehicle_type (Optional[List[Literal['car', 'suv', 'van', 'moto', 'truck', 'otr']]]): Filter by type of vehicles.
+        vehicle_type (Optional[List[Literal['car', 'suv', 'van', 'moto', 'truck', 'otr']]]): Filter by vehicle type.
         limit (int): Maximum number of tyres to return.
         ctx (Context): Injected by FastMCP. Not part of the model-facing schema.
 
@@ -148,7 +159,230 @@ def list_tyres(
         return Tyres(tyres=[], current_page=None, total_pages=None)
 
 
-def get_tyre_by_id(store: dict, tyre_id: str) -> Optional[Tyre]:
+@mcp.tool()
+def list_tyre_combinations(
+    front_tyre_size: str,
+    rear_tyre_size: str,
+    ctx: Context | None = None,
+) -> TyreCombinationsResponse:
+    """
+    Retrieve compatible tyre combinations for different front and rear sizes.
+
+    Front and rear tyres can have different brands and different models.
+    Each returned combination contains available tyre options for both axles,
+    with compatible seasons.
+
+    Only tyres matching the exact requested axle sizes, availability, and
+    stock requirements are included.
+
+    Args:
+        front_tyre_size (str): Tyre size required for the front axle.
+        rear_tyre_size (str): Tyre size required for the rear axle.
+        ctx (Optional[Context]): Injected FastMCP request context.
+
+    Returns:
+        TyreCombinationsResponse: Compatible front and rear tyre combinations,
+            including separate brands, models, and tyre options.
+
+    Raises:
+        No exceptions are propagated; API and parsing failures return an
+            error response.
+    """
+    store_code = "unknown"
+
+    try:
+        store = resolve_store(ctx)
+        store_code = store["code"]
+        url = get_url(store, "tyres")
+
+        axle_tyres = {}
+
+        for axle, tyre_size in (
+            ("front", front_tyre_size),
+            ("rear", rear_tyre_size),
+        ):
+            tyres = []
+            page = 1
+            total_pages = 1
+
+            while page <= total_pages:
+                response = requests.get(
+                    url,
+                    auth=get_basic_auth(store),
+                    headers=get_headers(),
+                    params={
+                        "tyre_size": tyre_size,
+                        "page": page,
+                    },
+                    timeout=30,
+                )
+                response.raise_for_status()
+
+                result = response.json()
+
+                if result.get("status") != "success":
+                    raise ValueError(
+                        result.get("message", f"Failed to fetch {axle} tyres.")
+                    )
+
+                tyres.extend(Tyre(**item) for item in result.get("data", []))
+
+                total_pages = int(result.get("total_pages") or 1)
+                page += 1
+
+            axle_tyres[axle] = tyres
+
+        def normalize_tyre_size(size: str | None) -> str:
+            """Normalize tyre sizes for consistent comparison."""
+            return re.sub(r"\s+", "", size or "").upper()
+
+        def group_by_brand_and_model(tyres, expected_size):
+            """Group available tyres by brand and model for the requested axle.
+
+            Args:
+                tyres (List[Tyre]): Tyres retrieved from the catalogue.
+                expected_size (str): Required tyre size for this axle.
+
+            Returns:
+                dict: Tyres grouped by normalized brand and model.
+            """
+            groups = {}
+            normalized_expected_size = normalize_tyre_size(expected_size)
+
+            for tyre in tyres:
+                brand = (tyre.brand or "").strip()
+                model = (tyre.model or "").strip()
+
+                if (
+                    not brand
+                    or not model
+                    or normalize_tyre_size(tyre.size) != normalized_expected_size
+                    or not tyre.availability
+                    or (tyre.in_stock is not None and tyre.in_stock <= 0)
+                    or not tyre.season
+                ):
+                    continue
+
+                brand_key = brand.casefold()
+                model_key = model.casefold()
+
+                if brand_key not in groups:
+                    groups[brand_key] = {
+                        "brand": brand,
+                        "models": {},
+                    }
+
+                if model_key not in groups[brand_key]["models"]:
+                    groups[brand_key]["models"][model_key] = {
+                        "model": model,
+                        "tyres": [],
+                    }
+
+                groups[brand_key]["models"][model_key]["tyres"].append(tyre)
+
+            return groups
+
+        front_groups = group_by_brand_and_model(
+            axle_tyres["front"],
+            front_tyre_size,
+        )
+        rear_groups = group_by_brand_and_model(
+            axle_tyres["rear"],
+            rear_tyre_size,
+        )
+
+        combinations = []
+
+        for front_brand in front_groups.values():
+            for rear_brand in rear_groups.values():
+                for front_model in front_brand["models"].values():
+                    for rear_model in rear_brand["models"].values():
+                        front_seasons = {
+                            tyre.season.casefold()
+                            for tyre in front_model["tyres"]
+                            if tyre.season
+                        }
+                        rear_seasons = {
+                            tyre.season.casefold()
+                            for tyre in rear_model["tyres"]
+                            if tyre.season
+                        }
+
+                        compatible_seasons = front_seasons.intersection(rear_seasons)
+
+                        if not compatible_seasons:
+                            continue
+
+                        front_options = [
+                            tyre
+                            for tyre in front_model["tyres"]
+                            if tyre.season
+                            and tyre.season.casefold() in compatible_seasons
+                        ]
+                        rear_options = [
+                            tyre
+                            for tyre in rear_model["tyres"]
+                            if tyre.season
+                            and tyre.season.casefold() in compatible_seasons
+                        ]
+
+                        combinations.append(
+                            TyreCombinationResult(
+                                brand=(
+                                    front_brand["brand"]
+                                    if front_brand["brand"].casefold()
+                                    == rear_brand["brand"].casefold()
+                                    else None
+                                ),
+                                front_brand=front_brand["brand"],
+                                rear_brand=rear_brand["brand"],
+                                front_model=front_model["model"],
+                                rear_model=rear_model["model"],
+                                model=(
+                                    front_model["model"]
+                                    if front_model["model"].casefold()
+                                    == rear_model["model"].casefold()
+                                    else None
+                                ),
+                                is_premium=all(
+                                    tyre.is_premium is True
+                                    for tyre in front_options + rear_options
+                                ),
+                                front_tyres=front_options,
+                                rear_tyres=rear_options,
+                            )
+                        )
+
+        return TyreCombinationsResponse(
+            status="success",
+            message=(
+                "Tyre combinations fetched successfully."
+                if combinations
+                else "No compatible tyre combinations found for the requested axle sizes."
+            ),
+            data=combinations,
+        )
+
+    except (requests.RequestException, ValueError) as error:
+        logger.error(f"[{store_code}] Failed to build tyre combinations: {error}")
+        return TyreCombinationsResponse(
+            status="error",
+            message="Unable to retrieve valid tyre combinations.",
+            data=[],
+        )
+
+    except Exception as error:
+        logger.exception(
+            f"[{store_code}] Unexpected error building tyre combinations: {error}"
+        )
+        return TyreCombinationsResponse(
+            status="error",
+            message="Unexpected error retrieving tyre combinations.",
+            data=[],
+        )
+
+
+def get_tyre_by_id(store: dict, tyre_id: str) -> Tyre | None:
     """
     Retrieve a tyre by its unique identifier.
 
@@ -175,4 +409,5 @@ def get_tyre_by_id(store: dict, tyre_id: str) -> Optional[Tyre]:
 
 
 if __name__ == "__main__":
+    # mcp.settings.port = 8001
     mcp.run(transport="streamable-http")
